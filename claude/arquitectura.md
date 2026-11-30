@@ -242,6 +242,9 @@ mismo Worker (`src/conector.ts`, migración 0006), sin librerías ni KV:
   FSMAIL con la cuenta del token (mismas reglas, firma y validaciones):
   `listar_dominios`, `listar_correos`, `leer_conversacion`,
   `enviar_correo` (también responder, en el mismo hilo) y `mover_correos`.
+  Desde el 30-nov también `agregar_dominio` (devuelve los registros DNS),
+  `revisar_dominio` (pide a Resend que revise y da el estado de cada
+  registro) y `crear_direccion` (con su firma: nombre, puesto, teléfono).
 - **Interfaz**: «Conexiones» en la barra muestra la dirección para pegar en
   Claude, las apps con acceso y «Desconectar» (borra sus tokens).
 
