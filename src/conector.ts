@@ -264,7 +264,7 @@ async function atender(api: Api, m: Rpc, cuenta: Cuenta): Promise<object | null>
         protocolVersion: VERSIONES_MCP.includes(pedida) ? pedida : VERSIONES_MCP[0],
         capabilities: { tools: { listChanged: false } },
         serverInfo: { name: 'fsmail', title: 'FSMAIL', version: '1.0.0' },
-        instructions: `FSMAIL es el correo de los dominios de ${cuenta.nombre || cuenta.username}. Usa listar_dominios para saber qué direcciones hay; listar_correos para buscar; leer_conversacion para leer un hilo completo; enviar_correo para escribir o responder (siempre desde una dirección de la cuenta, con su firma); mover_correos para archivar, borrar o marcar. Antes de enviar, muestra al usuario el texto y los destinatarios.`,
+        instructions: `FSMAIL es el correo de los dominios de ${cuenta.nombre || cuenta.username}. Usa listar_dominios para saber qué direcciones hay; listar_correos para buscar; leer_conversacion para leer un hilo completo; enviar_correo para escribir o responder (siempre desde una dirección de la cuenta, con su firma); mover_correos para archivar, borrar o marcar. Para un negocio nuevo: agregar_dominio devuelve los registros DNS que hay que poner en el DNS del dominio; revisar_dominio pregunta si ya quedaron; crear_direccion da de alta direcciones con su firma. Antes de enviar, muestra al usuario el texto y los destinatarios.`,
       });
     }
     case 'notifications/initialized': case 'notifications/cancelled': return null;
@@ -419,6 +419,68 @@ const HERRAMIENTAS: Herramienta[] = [
     },
   },
 ];
+
+// ── dominios y direcciones ──
+const ERRORES_DOMINIO: Record<string, string> = {
+  dominio_invalido: 'Eso no parece un dominio (p. ej. negocio.com).', dominio_ya_agregado: 'Ese dominio ya está en esta cuenta.', dominio_de_otra_cuenta: 'Ese dominio ya lo administra otra cuenta de FSMAIL.',
+  direccion_invalida: 'Dirección inválida: minúsculas, números, punto, guion, guion bajo o +.', direccion_ya_existe: 'Esa dirección ya existe.', correo_no_configurado: 'El cartero (Resend) no está configurado.', cartero_fallo: 'Resend contestó con error.',
+};
+const falloDominio = (j: Record<string, any>): Resultado => ({ texto: ERRORES_DOMINIO[j.error] ? `${ERRORES_DOMINIO[j.error]}${j.detalle ? ` (${j.detalle})` : ''}` : fallo(j).texto, error: true });
+const tablaDns = (registros: Array<{ type?: string; name?: string; value?: string; priority?: number; status?: string }>) =>
+  registros.map((r) => `  ${r.type}  ${r.name}  →  ${r.value}${r.priority !== undefined && r.priority !== null ? `  (prioridad ${r.priority})` : ''}${r.status ? `  [${r.status}]` : ''}`).join('\n') || '  (Resend todavía no devolvió registros; usa revisar_dominio)';
+const registrosPublicos = (rs: any[]) => (rs ?? []).map((r) => ({ tipo: r.type, nombre: r.name, valor: r.value, prioridad: r.priority ?? null, estado: r.status ?? null }));
+
+HERRAMIENTAS.push(
+  {
+    name: 'agregar_dominio', title: 'Agregar dominio',
+    description: 'Da de alta un dominio de negocio en FSMAIL para recibir y enviar correo. Devuelve los registros DNS (MX, SPF, DKIM) que hay que poner en el DNS del dominio; mientras no estén, el dominio queda «pendiente» y no se puede enviar desde él. Si el dominio ya mandaba correo por Resend, se reusa sin tocar sus envíos.',
+    inputSchema: { type: 'object', additionalProperties: false, required: ['dominio'], properties: { dominio: { type: 'string', description: 'El dominio tal cual, p. ej. negocio.com' } } },
+    annotations: { title: 'Agregar dominio', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+    async correr(api, a) {
+      const j = await api('/dominios', 'POST', { dominio: String(a.dominio ?? '') }); if (!j.ok) return falloDominio(j);
+      const d = j.dominio;
+      const texto = `Agregado ${d.dominio} · estado ${d.estado}${j.reusado ? ' · ya estaba en Resend: se reusó y sus envíos siguen igual' : ''}.\n`
+        + (d.estado === 'verificado' ? 'Ya está verificado: puedes crear direcciones y enviar.' : `Pon estos registros en el DNS de ${d.dominio} (el MX con la prioridad más baja) y luego usa revisar_dominio:\n${tablaDns(d.registros)}`);
+      return { texto, datos: { dominio: d.dominio, estado: d.estado, reusado: !!j.reusado, registros: registrosPublicos(d.registros) } };
+    },
+  },
+  {
+    name: 'revisar_dominio', title: 'Revisar DNS de un dominio',
+    description: 'Pide a Resend que revise los registros DNS de un dominio de la cuenta y devuelve su estado (pendiente, verificado o fallido) con el estado de cada registro. FSMAIL también revisa solo cada 10 minutos.',
+    inputSchema: { type: 'object', additionalProperties: false, required: ['dominio'], properties: { dominio: { type: 'string', description: 'p. ej. negocio.com' } } },
+    annotations: { title: 'Revisar DNS de un dominio', readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+    async correr(api, a) {
+      const m = await mapaDirecciones(api);
+      const d = m.porNombre.get(String(a.dominio ?? '').trim().toLowerCase());
+      if (!d) return { texto: `No existe el dominio ${a.dominio} en esta cuenta. Usa listar_dominios.`, error: true };
+      const j = await api(`/dominios/${d.id}/verificar`, 'POST', {}); if (!j.ok) return falloDominio(j);
+      const x = j.dominio;
+      return { texto: `${x.dominio}: ${x.estado}.\n${tablaDns(x.registros)}`, datos: { dominio: x.dominio, estado: x.estado, registros: registrosPublicos(x.registros) } };
+    },
+  },
+  {
+    name: 'crear_direccion', title: 'Crear dirección',
+    description: 'Crea una dirección en un dominio de la cuenta (p. ej. ventas@negocio.com) con su firma: nombre, puesto y teléfono (10 dígitos se toman como México; el teléfono enlaza a WhatsApp). Lo que ya había llegado a esa dirección se le asigna. Se puede crear aunque el dominio siga pendiente.',
+    inputSchema: { type: 'object', additionalProperties: false, required: ['correo'], properties: {
+      correo: { type: 'string', description: 'La dirección completa, p. ej. ventas@negocio.com' },
+      nombre: { type: 'string', description: 'Nombre con que sale y que va en la firma, p. ej. Mike Balcázar' },
+      puesto: { type: 'string' }, telefono: { type: 'string' },
+      extra: { type: 'string', description: 'Renglón extra de la firma (horario, dirección…)' },
+    } },
+    annotations: { title: 'Crear dirección', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    async correr(api, a) {
+      const [local, dom] = String(a.correo ?? '').trim().toLowerCase().split('@');
+      if (!local || !dom) return { texto: 'Pasa la dirección completa, p. ej. ventas@negocio.com.', error: true };
+      const m = await mapaDirecciones(api);
+      const d = m.porNombre.get(dom);
+      if (!d) return { texto: `El dominio ${dom} no está en esta cuenta. Agrégalo primero con agregar_dominio.`, error: true };
+      const firma = { nombre: a.nombre ? String(a.nombre) : '', puesto: a.puesto ? String(a.puesto) : '', telefono: a.telefono ? String(a.telefono) : '', extra: a.extra ? String(a.extra) : '' };
+      const j = await api(`/dominios/${d.id}/direcciones`, 'POST', { local, nombre: firma.nombre, firma }); if (!j.ok) return falloDominio(j);
+      const correo = `${local}@${dom}`;
+      return { texto: `Creada ${correo}${firma.nombre ? ` (${firma.nombre}${firma.puesto ? ', ' + firma.puesto : ''})` : ''}.${d.estado === 'verificado' ? ' Ya puede recibir y enviar.' : ` El dominio sigue ${d.estado}: recibirá y enviará cuando su DNS quede verificado.`}`, datos: { correo, dominio: dom, estado_dominio: d.estado, firma } };
+    },
+  },
+);
 
 // ── conexiones de la cuenta (para la interfaz) ──
 export const rutasConexiones = new Hono<App>();
