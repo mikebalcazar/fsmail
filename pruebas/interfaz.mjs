@@ -4,7 +4,7 @@
  * capturas. Falla si la página lanza errores. No corre en CI (necesita
  * Chromium); se corre a mano: node pruebas/interfaz.mjs <carpeta-salida>. */
 import { chromium } from 'playwright';
-import { readFileSync, mkdirSync, writeFileSync } from 'node:fs';
+import { readFileSync, mkdirSync, writeFileSync, existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 
@@ -12,7 +12,8 @@ const aqui = dirname(fileURLToPath(import.meta.url));
 const html = readFileSync(join(aqui, '..', 'src', 'ui.html'), 'utf8');
 const salida = process.argv[2] || join(aqui, '..', 'capturas');
 mkdirSync(salida, { recursive: true });
-const ejecutable = process.env.CHROMIUM || '/opt/pw-browsers/chromium-1194/chrome-linux/chrome';
+// El Chromium preinstalado cambia de carpeta con cada versión: se toma el que exista.
+const ejecutable = process.env.CHROMIUM || ['/opt/pw-browsers/chromium/chrome-linux64/chrome', '/opt/pw-browsers/chromium-1243/chrome-linux64/chrome', '/opt/pw-browsers/chromium-1194/chrome-linux/chrome'].find((x) => existsSync(x));
 
 const doms = [
   { id: 'd1', dominio: 'kranko.app', estado: 'verificado', marca: { nombre: 'Kranko', color: '#ff6600', sitio: 'https://kranko.app' }, registros: [], direcciones: [{ id: 'a1', local: 'mike', nombre: 'Mike', activa: true, correo: 'mike@kranko.app', firma: { nombre: 'Mike Balcázar', puesto: 'Director' } }, { id: 'a2', local: 'ventas', activa: true, correo: 'ventas@kranko.app', firma: {} }] },
@@ -26,7 +27,7 @@ const rutas = {
   '/api/mensajes/conteos': { ok: true, conteos: [{ dominio_id: 'd1', direccion_id: 'a1', total: 9, sin_leer: 4 }, { dominio_id: 'd1', direccion_id: 'a2', total: 3, sin_leer: 0 }, { dominio_id: 'd2', direccion_id: 'b1', total: 4, sin_leer: 2 }, { dominio_id: 'd2', direccion_id: null, total: 1, sin_leer: 1 }],
     carpetas: [{ dominio_id: 'd1', direccion_id: 'a1', carpeta: 'entrada', total: 9, sin_leer: 4 }, { dominio_id: 'd1', direccion_id: 'a1', carpeta: 'enviados', total: 5, sin_leer: 0 }, { dominio_id: 'd1', direccion_id: 'a1', carpeta: 'archivo', total: 12, sin_leer: 0 }, { dominio_id: 'd1', direccion_id: 'a2', carpeta: 'entrada', total: 3, sin_leer: 0 }, { dominio_id: 'd2', direccion_id: 'b1', carpeta: 'entrada', total: 4, sin_leer: 2 }, { dominio_id: 'd2', direccion_id: 'b1', carpeta: 'basura', total: 2, sin_leer: 0 }, { dominio_id: 'd2', direccion_id: null, carpeta: 'entrada', total: 1, sin_leer: 1 }] },
   '/api/mensajes/m2': { ok: true, mensaje: { ...mensajes[2], autenticacion: { spf: 'pass', dkim: 'pass', dmarc: 'pass' } }, contenido: { html: null, text: 'Hola, ¿tienen disponibilidad para el jueves?' }, adjuntos: [] },
-  '/api/mensajes/m0': { ok: true, mensaje: { ...mensajes[0], autenticacion: { spf: 'pass', dkim: 'pass', dmarc: 'pass' } }, contenido: { html: '<p>Hello, Vitaliy!</p><p>We really like the design of the application you sent us. To understand the completeness of the project, I will send you the old design of the app. There you can see the current state of the project.</p><p><b>Brooklyn Simmons, CPO</b><br>Site: <a href="#">whitecompany.com</a></p>', text: 'Hello' }, adjuntos: [{ id: 'x1', nombre: 'Payment Data.pdf', tipo: 'application/pdf', tamano: 17000 }, { id: 'x2', nombre: 'Booking App.fig', tipo: 'application/octet-stream', tamano: 327000 }, { id: 'x3', nombre: 'UX-Flow.zip', tipo: 'application/zip', tamano: 204000 }] },
+  '/api/mensajes/m0': { ok: true, mensaje: { ...mensajes[0], autenticacion: { spf: 'pass', dkim: 'pass', dmarc: 'gray' } }, contenido: { html: '<p><a id="confirmar" href="https://confirmar.example/activar?t=1" target="_self">Confirma tu cuenta</a></p><p>Hello, Vitaliy!</p><p>We really like the design of the application you sent us. To understand the completeness of the project, I will send you the old design of the app. There you can see the current state of the project.</p><p><b>Brooklyn Simmons, CPO</b><br>Site: <a href="#">whitecompany.com</a></p>', text: 'Hello' }, adjuntos: [{ id: 'x1', nombre: 'Payment Data.pdf', tipo: 'application/pdf', tamano: 17000 }, { id: 'x2', nombre: 'Booking App.fig', tipo: 'application/octet-stream', tamano: 327000 }, { id: 'x3', nombre: 'UX-Flow.zip', tipo: 'application/zip', tamano: 204000 }] },
 };
 let enviado = null, usada = false; const parches = []; const lotes = [];
 const b = await chromium.launch({ executablePath: ejecutable });
@@ -58,7 +59,8 @@ for (const [nombre, vp] of [['escritorio', { width: 1440, height: 900 }], ['movi
     if (u.pathname.startsWith('/api/mensajes') && !rutas[u.pathname] && !u.pathname.endsWith('/conteos')) return r.fulfill({ contentType: 'application/json', body: JSON.stringify({ ok: true, mensajes, hay_mas: false }) });
     if (rutas[u.pathname]) return r.fulfill({ contentType: 'application/json', body: JSON.stringify(rutas[u.pathname]) });
     if (u.pathname === '/logo.svg') return r.fulfill({ contentType: 'image/svg+xml', body: readFileSync(join(aqui, '..', 'src', 'marca', 'fsmail.svg'), 'utf8') });
-    if (u.hostname.includes('fonts.g')) return r.fulfill({ status: 200, contentType: 'text/css', body: '' });
+    if (u.hostname === 'confirmar.example') return r.fulfill({ contentType: 'text/html', body: '<h1>Cuenta confirmada</h1>' });
+    if (u.hostname.includes('fonts.g')) return r.fulfill({ status: 200, contentType: 'text/html', body: '' });
     return r.fulfill({ status: 404, body: '' });
   });
   const errores = []; p.on('pageerror', (e) => errores.push(String(e)));
@@ -91,6 +93,18 @@ for (const [nombre, vp] of [['escritorio', { width: 1440, height: 900 }], ['movi
     await p.click('.nodo.dom[data-dom="d2"]'); await p.waitForTimeout(120);
     await p.screenshot({ path: `${salida}/acordeon-medio.png`, clip: { x: 0, y: 0, width: 330, height: 620 } });
     await p.waitForTimeout(400);
+    // Autenticación: DMARC «gray» no es falla. Enlace del correo: abre pestaña nueva y el marco no se rompe.
+    const r4 = { vista: 'enlaces-y-autenticacion', errores: [] };
+    if (await p.locator('#lector .auth .mal').count()) r4.errores.push('marca falla con DMARC gray');
+    const autTexto = await p.locator('#lector .auth').first().textContent();
+    const marco = p.frameLocator('#lector iframe[data-id="m0"]');
+    await p.context().route('https://confirmar.example/**', (r) => r.fulfill({ contentType: 'text/html', body: '<h1>Cuenta confirmada</h1>' }));
+    const [nueva] = await Promise.all([p.context().waitForEvent('page', { timeout: 5000 }).catch(() => null), marco.locator('#confirmar').click()]);
+    if (!nueva) r4.errores.push('el enlace no abrió pestaña nueva');
+    else { await nueva.waitForLoadState().catch(() => {}); if (!/confirmar\.example/.test(nueva.url())) r4.errores.push('pestaña nueva en ' + nueva.url()); await nueva.close(); }
+    const enMarco = (await (await p.$('#lector iframe[data-id="m0"]')).contentFrame()).url();
+    if (/confirmar\.example/.test(enMarco)) r4.errores.push('el marco navegó a ' + enMarco); // un srcdoc aislado reporta '' o about:srcdoc
+    r4.aut = autTexto.trim(); resultados.push(r4); console.log(JSON.stringify(r4));
     // Selección múltiple tocando la inicial; barra de lote; borrar en lote.
     await p.click('.fila[data-id="m1"] .avatar'); await p.click('.fila[data-id="m3"] .avatar'); await p.waitForTimeout(200);
     const loteTexto = await p.locator('#lote .n').textContent().catch(() => '');
