@@ -609,24 +609,29 @@ async function abrir(id, opciones = {}) {
   const { etq, d } = dirDe(m);
   const tipoAdj = (a) => (a.tipo || '').includes('pdf') ? ['PDF', '#e74c3c'] : (a.tipo || '').startsWith('image/') ? ['IMG', '#0984e3'] : (a.tipo || '').includes('zip') ? ['ZIP', '#2d3436'] : (a.tipo || '').includes('sheet') || (a.nombre || '').match(/\.xlsx?$/) ? ['XLS', '#27ae60'] : ['FILE', '#6c5ce7'];
   const kb = (n) => (n ? (n > 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB') : '');
+  // Autenticación del remitente tal como la reporta el cartero: sólo esto cuenta como falla.
+  const FALLAS_AUT = ['fail', 'softfail', 'permerror'];
+  const textoAut = (v) => { const x = String(v || '').toLowerCase(); return x === 'pass' ? '✓' : FALLAS_AUT.includes(x) ? '<span class="mal">✗</span>' : 'sin dato'; };
   // El HTML de cada correo va en un iframe sin origen (sandbox) y con CSP: nada de guiones salvo el nuestro, que avisa la altura.
   const cuerpoDe = (x) => {
     const c = x.contenido || {}; const mid = x.mensaje.id;
     if (!c.html) return `<div class="cuerpo-txt">${esc(c.text || '')}</div>`;
     const nonce = Math.random().toString(36).slice(2) + Date.now().toString(36);
-    const base = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src * data: cid: blob:; style-src 'unsafe-inline' *; font-src * data:; script-src 'nonce-${nonce}'; frame-src 'none'; object-src 'none'; form-action 'none'">`
+    // <base target="_blank"> y el guion de abajo: todo enlace del correo abre en pestaña nueva. Dentro del marco,
+    // los sitios (confirmaciones, inicios de sesión) se niegan a mostrarse y quedaba la hoja rota.
+    const base = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src * data: cid: blob:; style-src 'unsafe-inline' *; font-src * data:; script-src 'nonce-${nonce}'; frame-src 'none'; object-src 'none'; form-action 'none'"><base target="_blank">`
       + '<style>body{margin:0;font-family:Inter,Helvetica,Arial,sans-serif;font-size:15px;line-height:1.55;color:#15171c;word-wrap:break-word}img{max-width:100%;height:auto}a{color:#6c5ce7}</style>'
-      + `<script nonce="${nonce}">(function(){var m=function(){parent.postMessage({fsmail:'alto',id:${JSON.stringify(mid)},alto:document.documentElement.scrollHeight},'*')};addEventListener('load',m);setTimeout(m,250);setTimeout(m,1200);if(window.ResizeObserver)new ResizeObserver(m).observe(document.documentElement);})()<\/script>`;
+      + `<script nonce="${nonce}">(function(){document.addEventListener('click',function(e){var a=e.target&&e.target.closest&&e.target.closest('a[href]');if(a&&!/^(#|javascript:)/i.test(a.getAttribute('href')||'')){a.target='_blank';a.rel='noopener'}},true);var m=function(){parent.postMessage({fsmail:'alto',id:${JSON.stringify(mid)},alto:document.documentElement.scrollHeight},'*')};addEventListener('load',m);setTimeout(m,250);setTimeout(m,1200);if(window.ResizeObserver)new ResizeObserver(m).observe(document.documentElement);})()<\/script>`;
     return `<div class="cuerpo-html"><iframe data-id="${mid}" sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox" referrerpolicy="no-referrer" srcdoc="${esc(base + c.html)}"></iframe></div>`;
   };
   // Cada mensaje de la conversación: cabecera plegable, cuerpo y adjuntos. Todos abiertos, para leer de corrido.
   const tarjeta = (x, i) => {
-    const mm = x.mensaje; const au = mm.autenticacion; const mal = au && ['spf', 'dkim', 'dmarc'].filter((k) => au[k] && au[k] !== 'pass');
+    const mm = x.mensaje; const au = mm.autenticacion; const mal = au && ['spf', 'dkim', 'dmarc'].filter((k) => FALLAS_AUT.includes(String(au[k] || '').toLowerCase()));
     const mio = mm.carpeta === 'enviados'; const quien = mio ? 'Yo' : (mm.de_nombre || mm.de);
     return `<article class="mensaje${mm.id === id ? ' abierto-ahora' : ''}${mio ? ' mio' : ''}" data-id="${mm.id}" style="--i:${Math.min(i, 10)}">
       <div class="remitente" title="Plegar o desplegar"><span class="avatar" style="background:${mio ? 'var(--acento)' : colorDe(mm.de)}">${esc(inicial(quien))}</span><div style="min-width:0"><div class="n">${esc(quien)}${mio ? ` <span class="pista">${esc(mm.de)}</span>` : ''}</div><div class="m">${mio ? 'Para' : 'De'}: <b>${esc(mio ? mm.para.join(', ') : mm.de)}</b>${mio ? '' : ' · Para: ' + esc(mm.para.join(', '))}</div><div class="m resumen-plegado">${esc(mm.resumen || '')}</div></div><div class="fecha">${diaTexto(mm.fecha)}<br>${new Date(mm.fecha).toLocaleString('es-MX', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })}</div></div>
       <div class="desplegable">
-        ${au ? `<div class="auth">SPF ${esc(au.spf || '—')} · DKIM ${esc(au.dkim || '—')} · DMARC ${esc(au.dmarc || '—')}${mal && mal.length ? ' <span class="mal">· autenticación con fallas</span>' : ''}</div>` : ''}
+        ${au ? `<div class="auth" title="Qué tan seguro es que el correo viene de quien dice. «Sin dato»: el remitente no publica esa regla o el cartero no pudo revisarla; no es una falla.">${['spf', 'dkim', 'dmarc'].map((k) => `${k.toUpperCase()} ${textoAut(au[k])}`).join(' · ')}${mal && mal.length ? ` <span class="mal">· ${esc(mal.map((k) => k.toUpperCase()).join(' y '))} falló: revisa bien antes de abrir enlaces</span>` : ''}</div>` : ''}
         ${cuerpoDe(x)}
         ${x.adjuntos.length ? `<div class="adjuntos"><h4>${ICONO.clip} Adjuntos (${x.adjuntos.length})</h4><div class="rejilla">${x.adjuntos.map((a, k) => { const [t, col] = tipoAdj(a); return `<a class="adj" style="--i:${k}" href="/api/mensajes/${mm.id}/adjuntos/${a.id}" download="${esc(a.nombre || 'adjunto')}"><span class="ico" style="background:${col}">${t}</span><span class="nom">${esc(a.nombre || 'adjunto')}</span><span class="tam">${t} · ${kb(a.tamano)}</span></a>`; }).join('')}</div></div>` : ''}
       </div></article>`;
